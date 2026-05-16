@@ -43,6 +43,10 @@ struct Args {
     #[arg(long, default_value_t = 300)]
     timeout: u64,
 
+    /// Watch served files and live-reload the viewer when they change.
+    #[arg(long)]
+    watch: bool,
+
     /// Increase log verbosity. -v shows info, -vv debug, -vvv trace.
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -72,8 +76,13 @@ async fn main() -> Result<()> {
         let _ = open::that_detached(&url);
     }
 
-    let watcher = FileWatcher::new().context("init file watcher")?;
-    watcher.watch(&abs_target).await;
+    let watcher = if args.watch {
+        let w = FileWatcher::new().context("init file watcher")?;
+        w.watch(&abs_target).await;
+        Some(w)
+    } else {
+        None
+    };
 
     let whitelist = Arc::new(Mutex::new(Whitelist::new()));
     whitelist.lock().await.add(abs_target.clone());
@@ -118,11 +127,10 @@ async fn main() -> Result<()> {
     });
 
     // Forward debounced file-change events to the viewer so it can re-fetch
-    // the current document.
-    let reload_done = tokio::spawn({
-        let watcher = watcher.clone();
+    // the current document. Only runs under --watch.
+    let reload_done = watcher.map(|watcher| {
         let dc = data_channel.clone();
-        async move {
+        tokio::spawn(async move {
             while let Some(path) = watcher.recv().await {
                 let posix = path.to_string_lossy().replace('\\', "/");
                 let msg = serde_json::json!({"type": "changed", "path": posix});
@@ -132,7 +140,7 @@ async fn main() -> Result<()> {
                     }
                 }
             }
-        }
+        })
     });
 
     // Wait for either: data channel closed, or peer connection failed, or ctrl-c.
@@ -142,7 +150,7 @@ async fn main() -> Result<()> {
     }
 
     serve_done.abort();
-    reload_done.abort();
+    if let Some(h) = reload_done { h.abort(); }
     peer.close().await;
     Ok(())
 }

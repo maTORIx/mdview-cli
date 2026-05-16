@@ -20,7 +20,7 @@ const CHUNK_BYTES: usize = 16 * 1024 - 4; // leave room for 4-byte id prefix
 pub struct FileServer {
     initial: PathBuf,
     whitelist: Arc<Mutex<Whitelist>>,
-    watcher: FileWatcher,
+    watcher: Option<FileWatcher>,
 }
 
 #[derive(Deserialize)]
@@ -35,7 +35,7 @@ impl FileServer {
     pub fn new(
         initial: PathBuf,
         whitelist: Arc<Mutex<Whitelist>>,
-        watcher: FileWatcher,
+        watcher: Option<FileWatcher>,
     ) -> Self {
         Self {
             initial,
@@ -159,8 +159,10 @@ impl FileServer {
                 }
             }
         }
-        for p in added {
-            self.watcher.watch(&p).await;
+        if let Some(w) = &self.watcher {
+            for p in added {
+                w.watch(&p).await;
+            }
         }
         Ok(())
     }

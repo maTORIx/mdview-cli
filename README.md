@@ -54,8 +54,19 @@ Options:
 --signal <URL>          Override the signaling endpoint
                         (default: https://mdview.fdbm.dev)
 --timeout <SEC>         Give up if no viewer connects (default: 300)
+--watch                 Watch served files and live-reload the viewer
+                        when they change on disk.
 -v, -vv, -vvv           Verbose / debug / trace logging.
 ```
+
+### Live reload (`--watch`)
+
+With `--watch`, the CLI watches every file the viewer is allowed to fetch
+(the entry Markdown and anything it references) and pushes a notification
+over the WebRTC data channel when one of them changes. The viewer
+re-renders the current document automatically. File-system events are
+debounced (~150 ms) so editor save patterns (rename+swap, truncate+write)
+collapse into a single reload.
 
 ## How file access works
 
