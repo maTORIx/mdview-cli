@@ -11,6 +11,7 @@ use webrtc::data_channel::data_channel_message::DataChannelMessage;
 
 use crate::peer::ChannelHandle;
 use crate::refs;
+use crate::watcher::FileWatcher;
 use crate::whitelist::{resolve_against, Whitelist};
 
 const CHUNK_BYTES: usize = 16 * 1024 - 4; // leave room for 4-byte id prefix
@@ -19,6 +20,7 @@ const CHUNK_BYTES: usize = 16 * 1024 - 4; // leave room for 4-byte id prefix
 pub struct FileServer {
     initial: PathBuf,
     whitelist: Arc<Mutex<Whitelist>>,
+    watcher: FileWatcher,
 }
 
 #[derive(Deserialize)]
@@ -30,8 +32,16 @@ struct GetReq {
 }
 
 impl FileServer {
-    pub fn new(initial: PathBuf, whitelist: Arc<Mutex<Whitelist>>) -> Self {
-        Self { initial, whitelist }
+    pub fn new(
+        initial: PathBuf,
+        whitelist: Arc<Mutex<Whitelist>>,
+        watcher: FileWatcher,
+    ) -> Self {
+        Self {
+            initial,
+            whitelist,
+            watcher,
+        }
     }
 
     pub async fn run(&self, dc: ChannelHandle) -> Result<()> {
@@ -135,15 +145,22 @@ impl FileServer {
     async fn expand_for(&self, md_path: &PathBuf) -> Result<()> {
         let src = tokio::fs::read_to_string(md_path).await?;
         let raw_refs = refs::extract(&src);
-        let mut wl = self.whitelist.lock().await;
-        for r in raw_refs {
-            match resolve_against(md_path, &r) {
-                Ok(p) => {
-                    debug!("whitelist += {}", p.display());
-                    wl.add(p);
+        let mut added: Vec<PathBuf> = Vec::new();
+        {
+            let mut wl = self.whitelist.lock().await;
+            for r in raw_refs {
+                match resolve_against(md_path, &r) {
+                    Ok(p) => {
+                        debug!("whitelist += {}", p.display());
+                        wl.add(p.clone());
+                        added.push(p);
+                    }
+                    Err(_) => continue,
                 }
-                Err(_) => continue,
             }
+        }
+        for p in added {
+            self.watcher.watch(&p).await;
         }
         Ok(())
     }

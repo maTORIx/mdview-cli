@@ -19,6 +19,7 @@ comrak = { version = "0.30", default-features = false }
 futures-util = "0.3"
 lol_html = "2"
 mime_guess = "2"
+notify = "6"
 open = "5"
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }

@@ -3,6 +3,7 @@ mod refs;
 mod room;
 mod signaling;
 mod transport;
+mod watcher;
 mod whitelist;
 
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ use crate::peer::HostPeer;
 use crate::room::Credentials;
 use crate::signaling::SignalingClient;
 use crate::transport::FileServer;
+use crate::watcher::FileWatcher;
 use crate::whitelist::Whitelist;
 
 #[derive(Parser, Debug)]
@@ -70,6 +72,9 @@ async fn main() -> Result<()> {
         let _ = open::that_detached(&url);
     }
 
+    let watcher = FileWatcher::new().context("init file watcher")?;
+    watcher.watch(&abs_target).await;
+
     let whitelist = Arc::new(Mutex::new(Whitelist::new()));
     whitelist.lock().await.add(abs_target.clone());
 
@@ -105,11 +110,29 @@ async fn main() -> Result<()> {
         .ok();
     let _ = signaling.close().await;
 
-    let server = FileServer::new(abs_target.clone(), whitelist);
+    let server = FileServer::new(abs_target.clone(), whitelist, watcher.clone());
     let serve_done = tokio::spawn({
         let server = server.clone();
         let dc = data_channel.clone();
         async move { server.run(dc).await }
+    });
+
+    // Forward debounced file-change events to the viewer so it can re-fetch
+    // the current document.
+    let reload_done = tokio::spawn({
+        let watcher = watcher.clone();
+        let dc = data_channel.clone();
+        async move {
+            while let Some(path) = watcher.recv().await {
+                let posix = path.to_string_lossy().replace('\\', "/");
+                let msg = serde_json::json!({"type": "changed", "path": posix});
+                if let Ok(s) = serde_json::to_string(&msg) {
+                    if dc.send_text(s).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
     });
 
     // Wait for either: data channel closed, or peer connection failed, or ctrl-c.
@@ -119,6 +142,7 @@ async fn main() -> Result<()> {
     }
 
     serve_done.abort();
+    reload_done.abort();
     peer.close().await;
     Ok(())
 }

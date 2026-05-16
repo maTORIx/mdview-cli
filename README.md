@@ -28,6 +28,16 @@ cargo build --release
 install -m755 target/release/mdview ~/.local/bin/mdview
 ```
 
+## Update
+
+```sh
+cargo install --git https://github.com/matorix/mdview-cli.git mdview --force
+```
+
+`--force` is required so `cargo install` overwrites the existing binary. If you
+built from a local clone instead, `git pull && cargo build --release` and
+re-install the produced binary.
+
 ## Usage
 
 ```sh
