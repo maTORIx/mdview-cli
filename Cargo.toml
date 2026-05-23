@@ -30,7 +30,7 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = ["r
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
-webrtc = "0.11"
+webrtc = "0.17"
 
 [profile.release]
 opt-level = "z"

@@ -9,6 +9,8 @@ use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::data_channel::RTCDataChannel;
 use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
+use webrtc::ice_transport::ice_connection_state::RTCIceConnectionState;
+use webrtc::ice_transport::ice_gatherer_state::RTCIceGathererState;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
@@ -118,6 +120,16 @@ impl HostPeer {
         pc.on_peer_connection_state_change(Box::new(|s: RTCPeerConnectionState| {
             Box::pin(async move {
                 debug!(?s, "peer connection state");
+            })
+        }));
+        pc.on_ice_connection_state_change(Box::new(|s: RTCIceConnectionState| {
+            Box::pin(async move {
+                debug!(?s, "ice connection state");
+            })
+        }));
+        pc.on_ice_gathering_state_change(Box::new(|s: RTCIceGathererState| {
+            Box::pin(async move {
+                debug!(?s, "ice gathering state");
             })
         }));
 
@@ -231,6 +243,10 @@ impl HostPeer {
                                 if !cand.is_null() {
                                     let init: RTCIceCandidateInit = serde_json::from_value(cand)
                                         .context("parse ice candidate")?;
+                                    debug!(
+                                        candidate = %candidate_summary(&init.candidate),
+                                        "received remote ice candidate"
+                                    );
                                     if remote_answer_set {
                                         if let Err(e) = pc.add_ice_candidate(init).await {
                                             debug!(error = %e, "discarding stale ice candidate");
@@ -256,10 +272,19 @@ impl HostPeer {
                         Some(opt) => {
                             let body = match opt {
                                 Some(c) => match c.to_json() {
-                                    Ok(init) => serde_json::to_value(&init).ok().map(|v| json!({"type":"ice","candidate": v})),
+                                    Ok(init) => {
+                                        debug!(
+                                            candidate = %candidate_summary(&init.candidate),
+                                            "sending local ice candidate"
+                                        );
+                                        serde_json::to_value(&init).ok().map(|v| json!({"type":"ice","candidate": v}))
+                                    },
                                     Err(_) => None,
                                 },
-                                None => Some(json!({"type":"ice","candidate": Value::Null})),
+                                None => {
+                                    debug!("finished local ice candidates");
+                                    Some(json!({"type":"ice","candidate": Value::Null}))
+                                },
                             };
                             if let Some(b) = body {
                                 signaling.send_json(&b).await.ok();
@@ -274,4 +299,16 @@ impl HostPeer {
     pub async fn close(&self) {
         let _ = self.pc.close().await;
     }
+}
+
+fn candidate_summary(candidate: &str) -> String {
+    let parts: Vec<&str> = candidate.split_whitespace().collect();
+    let typ = parts
+        .windows(2)
+        .find_map(|w| (w[0] == "typ").then_some(w[1]))
+        .unwrap_or("unknown");
+    let proto = parts.get(2).copied().unwrap_or("?");
+    let addr = parts.get(4).copied().unwrap_or("?");
+    let port = parts.get(5).copied().unwrap_or("?");
+    format!("{typ} {proto} {addr}:{port}")
 }
