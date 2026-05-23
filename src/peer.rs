@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot, Mutex, Notify};
+use tokio::sync::{mpsc, Mutex, Notify};
 use tracing::{debug, info, warn};
 
 use webrtc::api::APIBuilder;
@@ -48,7 +48,12 @@ impl ChannelHandle {
         if self.dc.ready_state() == RTCDataChannelState::Open {
             return Ok(());
         }
-        self.open_notify.notified().await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            self.open_notify.notified(),
+        )
+        .await
+        .map_err(|_| anyhow!("timed out waiting for data channel open"))?;
         if self.dc.ready_state() != RTCDataChannelState::Open {
             return Err(anyhow!("data channel did not reach open state"));
         }
@@ -182,48 +187,24 @@ impl HostPeer {
             .send_json(&json!({"type": "sdp", "sdp": &offer}))
             .await?;
 
-        // Drive ICE candidate forwarding in parallel with answer/remote ICE intake.
-        let (answer_tx, answer_rx) = oneshot::channel::<RTCSessionDescription>();
         let pc = self.pc.clone();
-        let local_cands = self.local_candidates.clone();
-        let stop = Arc::new(Notify::new());
-        let stop_send = stop.clone();
-
-        // Forwarder for local ICE candidates.
-        let candidate_forwarder = {
-            let stop = stop_send.clone();
-            async move {
-                let mut rx = local_cands.lock().await;
-                loop {
-                    tokio::select! {
-                        _ = stop.notified() => break,
-                        c = rx.recv() => match c {
-                            None => break,
-                            Some(c) => {
-                                let value = match c {
-                                    Some(c) => match c.to_json() {
-                                        Ok(init) => serde_json::to_value(&init).ok(),
-                                        Err(_) => None,
-                                    },
-                                    None => Some(Value::Null),
-                                };
-                                if let Some(v) = value {
-                                    yield_candidate(v).await;
-                                }
-                            }
-                        }
+        let mut remote_answer_set = false;
+        let mut deadline: Option<tokio::time::Instant> = None;
+        loop {
+            if remote_answer_set {
+                match pc.connection_state() {
+                    RTCPeerConnectionState::Connected => return Ok(()),
+                    RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => {
+                        return Err(anyhow!("peer connection failed before data channel opened"));
                     }
+                    _ => {}
+                }
+                if deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
+                    warn!("ICE didn't complete within 15s; proceeding anyway");
+                    return Ok(());
                 }
             }
-        };
-        // We can't actually call signaling.send from inside the task above
-        // because SignalingClient isn't Send across .await safely here.
-        // Drive everything from this function instead:
-        drop(candidate_forwarder);
 
-        // Drive a loop that polls local candidates AND signaling concurrently.
-        let mut answer_tx = Some(answer_tx);
-        loop {
             tokio::select! {
                 // Inbound from viewer
                 m = signaling.recv() => {
@@ -236,15 +217,8 @@ impl HostPeer {
                                 .context("parse remote sdp")?;
                             pc.set_remote_description(desc.clone()).await
                                 .context("set_remote_description")?;
-                            if let Some(tx) = answer_tx.take() {
-                                let _ = tx.send(desc);
-                            }
-                            // Once we have the answer, we can keep relaying ICE for a bit
-                            // but break out as soon as the data channel is open.
-                            // Wait for either ICE complete or peer connected.
-                            wait_connected_or_timeout(pc.clone()).await;
-                            stop.notify_waiters();
-                            break;
+                            remote_answer_set = true;
+                            deadline = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(15));
                         }
                         Some("ice") => {
                             if let Some(cand) = msg.get("candidate").cloned() {
@@ -259,6 +233,7 @@ impl HostPeer {
                         other => debug!(?other, "unhandled signaling message"),
                     }
                 }
+                _ = tokio::time::sleep(std::time::Duration::from_millis(150)), if remote_answer_set => {}
                 // Outbound local candidate
                 c = async {
                     let mut rx = self.local_candidates.lock().await;
@@ -282,32 +257,9 @@ impl HostPeer {
                 }
             }
         }
-        drop(answer_rx);
-        Ok(())
     }
 
     pub async fn close(&self) {
         let _ = self.pc.close().await;
     }
-}
-
-async fn wait_connected_or_timeout(pc: Arc<RTCPeerConnection>) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-    loop {
-        match pc.connection_state() {
-            RTCPeerConnectionState::Connected => return,
-            RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => return,
-            _ => {}
-        }
-        if tokio::time::Instant::now() >= deadline {
-            warn!("ICE didn't complete within 15s; proceeding anyway");
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-    }
-}
-
-async fn yield_candidate(_: Value) {
-    // unused placeholder kept for clarity; signaling forwarding is done inline
-    // in run_signaling above to avoid sharing the WebSocket sink across tasks.
 }

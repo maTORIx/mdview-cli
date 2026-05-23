@@ -45,6 +45,8 @@ impl FileServer {
     }
 
     pub async fn run(&self, dc: ChannelHandle) -> Result<()> {
+        self.wait_viewer_ready(&dc).await;
+
         // Announce the entry path so the browser knows what to render first.
         dc.send_text(serde_json::to_string(&json!({
             "type": "init",
@@ -62,6 +64,36 @@ impl FileServer {
             self.handle(&dc, msg).await;
         }
         Ok(())
+    }
+
+    async fn wait_viewer_ready(&self, dc: &ChannelHandle) {
+        let timeout = tokio::time::sleep(std::time::Duration::from_secs(5));
+        tokio::pin!(timeout);
+        loop {
+            tokio::select! {
+                _ = &mut timeout => {
+                    debug!("viewer-ready not received; sending init anyway");
+                    return;
+                }
+                msg = dc.recv() => {
+                    let Some(msg) = msg else { return };
+                    if !msg.is_string {
+                        continue;
+                    }
+                    let text = match std::str::from_utf8(&msg.data) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    };
+                    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+                        continue;
+                    };
+                    if value.get("type").and_then(|v| v.as_str()) == Some("viewer-ready") {
+                        return;
+                    }
+                    debug!("ignoring message before viewer-ready");
+                }
+            }
+        }
     }
 
     async fn handle(&self, dc: &ChannelHandle, msg: DataChannelMessage) {
