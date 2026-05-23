@@ -150,7 +150,9 @@ async fn main() -> Result<()> {
     }
 
     serve_done.abort();
-    if let Some(h) = reload_done { h.abort(); }
+    if let Some(h) = reload_done {
+        h.abort();
+    }
     peer.close().await;
     Ok(())
 }

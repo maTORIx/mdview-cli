@@ -189,6 +189,7 @@ impl HostPeer {
 
         let pc = self.pc.clone();
         let mut remote_answer_set = false;
+        let mut pending_remote_candidates: Vec<RTCIceCandidateInit> = Vec::new();
         let mut deadline: Option<tokio::time::Instant> = None;
         loop {
             if remote_answer_set {
@@ -218,6 +219,11 @@ impl HostPeer {
                             pc.set_remote_description(desc.clone()).await
                                 .context("set_remote_description")?;
                             remote_answer_set = true;
+                            for init in pending_remote_candidates.drain(..) {
+                                if let Err(e) = pc.add_ice_candidate(init).await {
+                                    debug!(error = %e, "discarding stale buffered ice candidate");
+                                }
+                            }
                             deadline = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(15));
                         }
                         Some("ice") => {
@@ -225,7 +231,13 @@ impl HostPeer {
                                 if !cand.is_null() {
                                     let init: RTCIceCandidateInit = serde_json::from_value(cand)
                                         .context("parse ice candidate")?;
-                                    pc.add_ice_candidate(init).await.ok();
+                                    if remote_answer_set {
+                                        if let Err(e) = pc.add_ice_candidate(init).await {
+                                            debug!(error = %e, "discarding stale ice candidate");
+                                        }
+                                    } else {
+                                        pending_remote_candidates.push(init);
+                                    }
                                 }
                             }
                         }
